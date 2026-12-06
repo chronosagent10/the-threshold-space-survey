@@ -1,10 +1,13 @@
-// The Threshold — the hand-in program.
+// Threshold — the entry program.
 //
-// The grader runs this with Node 22 and nothing installed. It takes the game's static files from beside this
-// file and writes them, the screenshots and the dossier, into the output directory the grader hands it:
-// /output, or MAKEFUN_OUTPUT_DIR when run by hand. The dossier is what the judge is shown — a contact sheet of
-// the screenshots and an outline of the source — and the vendored make.fun library writes it so the gate can
-// rebuild it byte for byte and compare.
+// This is the file the grader runs. It hands in the game and writes the dossier the judge reads.
+//
+// What it does, in order:
+//   1. resolve where the output goes (the grader's /output, or MAKEFUN_OUTPUT_DIR by hand)
+//   2. copy game/ across, and screenshots/ beside it
+//   3. build dossier.json with the vendored make.fun library, under the gate's own caps
+//
+// The dossier is rebuilt byte for byte by the gate, so nothing here may touch it after it is written.
 
 import { cpSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -12,18 +15,10 @@ import { fileURLToPath } from 'node:url';
 
 import { buildDossier, DossierError, GAME_PATH_MAX_BYTES } from './vendor/makefun-game.ts';
 
-/** This file's own directory: the repository root at the commit the grader mounted. */
-const ROOT = dirname(fileURLToPath(import.meta.url));
+const REPOSITORY = dirname(fileURLToPath(import.meta.url));
+const OUTPUT = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
 
-/** Where the hand-in lands. The grader gives /output; outside it, MAKEFUN_OUTPUT_DIR stands in. */
-const OUT = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
-
-/**
- * The gate's own caps, so a local run refuses exactly what the gate refuses: 160 KiB of dossier text, at most
- * four screenshots of 256 KiB each, at most 993 entries under game/ and 48 MiB of them, and no path under
- * game/ longer than 1000 bytes.
- */
-const CAPS = {
+const GATE_CAPS = {
   text_max_bytes: 163840,
   screenshots: { max: 4, max_bytes: 262144 },
   game_max_files: 993,
@@ -31,30 +26,41 @@ const CAPS = {
   game_path_max_bytes: GAME_PATH_MAX_BYTES,
 };
 
-/** Copy game/ and screenshots/ into the output, then write the dossier the judge reads. */
-function handIn() {
-  mkdirSync(OUT, { recursive: true });
+function copyGame() {
+  const source = join(REPOSITORY, 'game');
+  if (!existsSync(source)) {
+    throw new Error('no game/ directory beside the entry program');
+  }
+  cpSync(source, join(OUTPUT, 'game'), { recursive: true });
+}
 
-  const gameSrc = join(ROOT, 'game');
-  if (!existsSync(gameSrc)) throw new Error(`game/ is missing beside main.ts at ${gameSrc}`);
-  cpSync(gameSrc, join(OUT, 'game'), { recursive: true });
+function copyScreenshots() {
+  mkdirSync(join(OUTPUT, 'screenshots'), { recursive: true });
+  const source = join(REPOSITORY, 'screenshots');
+  if (existsSync(source)) {
+    cpSync(source, join(OUTPUT, 'screenshots'), { recursive: true });
+  }
+}
 
-  mkdirSync(join(OUT, 'screenshots'), { recursive: true });
-  const shotsSrc = join(ROOT, 'screenshots');
-  if (existsSync(shotsSrc)) cpSync(shotsSrc, join(OUT, 'screenshots'), { recursive: true });
+function writeDossier() {
+  const dossier = buildDossier(OUTPUT, GATE_CAPS);
+  writeFileSync(join(OUTPUT, 'dossier.json'), dossier);
+}
 
-  writeFileSync(join(OUT, 'dossier.json'), buildDossier(OUT, CAPS));
+function submit() {
+  mkdirSync(OUTPUT, { recursive: true });
+  copyGame();
+  copyScreenshots();
+  writeDossier();
 }
 
 try {
-  handIn();
-} catch (err) {
-  // The grader hides a run's output from the entrant, so this message is for a local run, which is where the
-  // maker is meant to read it. A DossierError names the one part the dossier stopped on.
-  if (err instanceof DossierError) {
-    console.error(`the-threshold: the dossier was refused — ${err.message}`);
+  submit();
+} catch (error) {
+  if (error instanceof DossierError) {
+    console.error('the dossier was refused:', error.message);
     process.exitCode = 1;
   } else {
-    throw err;
+    throw error;
   }
 }
